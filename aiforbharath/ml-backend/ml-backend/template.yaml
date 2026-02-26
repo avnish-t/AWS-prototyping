@@ -1,0 +1,317 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: ML Backend - PDF -> RAG -> TeachContent + QuizPlan + Quiz grading (Bedrock + Textract)
+
+Globals:
+  Function:
+    Runtime: python3.11
+    Timeout: 30
+    MemorySize: 1024
+    Tracing: Active
+    Environment:
+      Variables:
+        # ---- Regions ----
+        
+        BEDROCK_REGION: us-east-1
+        BEDROCK_EMBED_MODEL_ID: amazon.titan-embed-text-v2:0
+        
+
+        # ---- Bedrock Models ----
+        # Titan v2 embeddings (stable)
+        BEDROCK_TITAN_EMBED_MODEL_ID: amazon.titan-embed-text-v2:0
+
+        # IMPORTANT: put your Inference Profile ARN here at deploy time (Parameter below)
+        BEDROCK_CLAUDE_MODEL_ID: !Ref BedrockClaudeInferenceProfileArn
+
+        # ---- Translation Strategy ----
+        TRANSLATION_PROVIDER: claude
+
+        # ---- Retrieval ----
+        VECTOR_BACKEND: !Ref VectorBackend          # ddb_cosine | opensearch
+        RETRIEVAL_TOPK: "10"
+        RETRIEVAL_THRESHOLD: "0.65"
+        CACHE_SIM_THRESHOLD: "0.70"
+
+        # ---- OpenSearch (optional) ----
+        OPENSEARCH_ENDPOINT: !Ref OpenSearchEndpoint
+        OPENSEARCH_REGION: !Ref AWS::Region
+        OS_INDEX_CHUNKS: chunk_embeddings
+        OS_INDEX_CACHE: mission_cache
+
+Parameters:
+  BedrockClaudeInferenceProfileArn:
+    Type: String
+    Default: arn:aws:bedrock:us-east-1:028969191213:inference-profile/us.anthropic.claude-3-haiku-20240307-v1:0
+    Description: "Bedrock Inference Profile ARN for Claude Haiku (us-east-1)."
+
+  VectorBackend:
+    Type: String
+    Default: ddb_cosine
+    AllowedValues:
+      - ddb_cosine
+      - opensearch
+    Description: Retrieval backend. Use ddb_cosine for cheap/no OpenSearch. Use opensearch if you created a domain.
+
+  OpenSearchEndpoint:
+    Type: String
+    Default: ""
+    Description: Optional. OpenSearch domain endpoint, e.g. https://search-xxxx.us-east-1.es.amazonaws.com (only needed if VectorBackend=opensearch)
+
+  OpenSearchDomainArn:
+    Type: String
+    Default: "arn:aws:es:us-east-1:000000000000:domain/placeholder"
+Conditions:
+  UseOpenSearch: !Equals [!Ref VectorBackend, "opensearch"]
+
+Resources:
+  # ---------------------
+  # S3 Buckets
+  # ---------------------
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+  MissionsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+  AssetsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+  # ---------------------
+  # DynamoDB Tables
+  # ---------------------
+  DocumentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: document_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: document_id
+          KeyType: HASH
+
+  ChunksTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: document_id
+          AttributeType: S
+        - AttributeName: chunk_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: document_id
+          KeyType: HASH
+        - AttributeName: chunk_id
+          KeyType: RANGE
+
+  MissionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: mission_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: mission_id
+          KeyType: HASH
+
+  SessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: session_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: session_id
+          KeyType: HASH
+
+  QuizAttemptsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: session_id
+          AttributeType: S
+        - AttributeName: attempt_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: session_id
+          KeyType: HASH
+        - AttributeName: attempt_id
+          KeyType: RANGE
+
+  # ---------------------
+  # API
+  # ---------------------
+  Api:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      EndpointConfiguration: REGIONAL
+
+  # ---------------------
+  # Lambdas
+  # ---------------------
+  UploadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src.upload.handler.lambda_handler
+      Environment:
+        Variables:
+          UPLOADS_BUCKET: !Ref UploadsBucket
+          DOC_TABLE: !Ref DocumentsTable
+          SESSION_TABLE: !Ref SessionsTable
+          INGEST_FUNCTION_NAME: !Ref IngestFunction
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref UploadsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DocumentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SessionsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - lambda:InvokeFunction
+              Resource: !GetAtt IngestFunction.Arn
+      Events:
+        Upload:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /upload
+            Method: post
+
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src.ingest.handler.lambda_handler
+      Timeout: 60
+      MemorySize: 1536
+      Environment:
+        Variables:
+          UPLOADS_BUCKET: !Ref UploadsBucket
+          DOC_TABLE: !Ref DocumentsTable
+          CHUNK_TABLE: !Ref ChunksTable
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref UploadsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DocumentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ChunksTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - textract:StartDocumentTextDetection
+                - textract:GetDocumentTextDetection
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
+            - !If
+              - UseOpenSearch
+              - Effect: Allow
+                Action:
+                  - es:ESHttpGet
+                  - es:ESHttpPost
+                  - es:ESHttpPut
+                  - es:ESHttpDelete
+                Resource:
+                  - !Sub "${OpenSearchDomainArn}/*"
+              - !Ref "AWS::NoValue"
+
+  MissionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src.mission.handler.lambda_handler
+      Timeout: 60
+      MemorySize: 1536
+      Environment:
+        Variables:
+          DOC_TABLE: !Ref DocumentsTable
+          CHUNK_TABLE: !Ref ChunksTable
+          MISSION_TABLE: !Ref MissionsTable
+          MISSIONS_BUCKET: !Ref MissionsBucket
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref MissionsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DocumentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ChunksTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MissionsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
+            - !If
+              - UseOpenSearch
+              - Effect: Allow
+                Action:
+                  - es:ESHttpGet
+                  - es:ESHttpPost
+                Resource: !Sub "${OpenSearchDomainArn}/*"
+              - !Ref "AWS::NoValue"
+      Events:
+        GenerateMission:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /mission/generate
+            Method: post
+
+  QuizSubmitFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src.quiz.submit_handler.lambda_handler
+      Environment:
+        Variables:
+          QUIZ_TABLE: !Ref QuizAttemptsTable
+          MISSION_TABLE: !Ref MissionsTable
+          MISSIONS_BUCKET: !Ref MissionsBucket
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref MissionsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MissionsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref QuizAttemptsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
+      Events:
+        QuizSubmit:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /quiz/submit
+            Method: post
+
+Outputs:
+  ApiUrl:
+    Description: API base URL
+    Value: !Sub "https://${Api}.execute-api.${AWS::Region}.amazonaws.com/prod"

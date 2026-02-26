@@ -1,0 +1,6 @@
+Using ONLY the provided context, generate TeachContent in {ui_language}.
+Return ONLY valid JSON with:
+content_id, schema_version, language_code, sections[{section_id,title,content,media_references?}]
+
+Context:
+{context}

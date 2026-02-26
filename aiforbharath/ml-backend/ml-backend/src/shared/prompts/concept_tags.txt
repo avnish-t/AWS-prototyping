@@ -1,0 +1,5 @@
+Extract at least 3 key concept tags from the chunk below.
+Return ONLY valid JSON: {"concept_tags":["...","...","..."]}
+
+Chunk:
+{chunk}

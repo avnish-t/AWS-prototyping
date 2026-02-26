@@ -1,0 +1,8 @@
+Grade the user's answer using the rubric.
+Return ONLY valid JSON:
+{"score": <0..max_score>, "max_score": <max_score>, "feedback":"...", "correct_answer":"..."}
+
+Question: {prompt}
+Rubric: {rubric}
+User answer: {answer}
+max_score: {max_score}

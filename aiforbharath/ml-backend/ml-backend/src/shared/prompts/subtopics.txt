@@ -1,0 +1,15 @@
+Create 4-5 distinct subtopics from the content below.
+Return ONLY valid JSON:
+{
+  "subtopics": [
+    {
+      "subtopic_id": "...",
+      "title": "...",
+      "learning_objectives": ["...","..."],
+      "chunk_refs": []
+    }
+  ]
+}
+
+Content:
+{content}

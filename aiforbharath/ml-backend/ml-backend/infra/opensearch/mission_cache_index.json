@@ -1,0 +1,15 @@
+{
+  "settings": { "index": { "knn": true } },
+  "mappings": {
+    "properties": {
+      "cache_id": { "type": "keyword" },
+      "document_id": { "type": "keyword" },
+      "ui_language": { "type": "keyword" },
+      "mission_id": { "type": "keyword" },
+      "mission_s3_key": { "type": "keyword" },
+      "hit_count": { "type": "integer" },
+      "cosine_sim": { "type": "float" },
+      "prompt_embedding": { "type": "knn_vector", "dimension": 768 }
+    }
+  }
+}

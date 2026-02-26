@@ -1,0 +1,11 @@
+Using ONLY the provided context, generate QuizPlan in {ui_language} with 3-5 questions.
+Return ONLY valid JSON with:
+quiz_id, schema_version, passing_score, questions[]
+Rules:
+- question.type must be one of: mcq, truefalse, openended
+- MCQ must include options[] and correct_answer
+- truefalse correct_answer must be true/false
+- openended must include rubric and max_score
+
+Context:
+{context}

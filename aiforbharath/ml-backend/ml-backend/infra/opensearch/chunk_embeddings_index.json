@@ -1,0 +1,11 @@
+{
+  "settings": { "index": { "knn": true } },
+  "mappings": {
+    "properties": {
+      "document_id": { "type": "keyword" },
+      "chunk_id": { "type": "keyword" },
+      "language_code": { "type": "keyword" },
+      "embedding": { "type": "knn_vector", "dimension": 768 }
+    }
+  }
+}
